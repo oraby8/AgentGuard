@@ -38,7 +38,7 @@ python -m build
 pip install dist/agentguard-0.1.0-py3-none-any.whl
 ```
 
-PyPI publication is intentionally deferred until explicitly requested.
+PyPI publication is intentionally deferred until explicitly requested. Name availability notes: [docs/pypi-release.md](docs/pypi-release.md).
 
 ## Quick start
 
