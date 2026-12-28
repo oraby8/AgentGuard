@@ -38,20 +38,8 @@ def _grant_free_value(tool: dict[str, Any], arguments: dict[str, Any]) -> bool:
     resource_argument = policy.get("resource_argument") or tool.get("identity")
     if not resource_argument:
         return False
-    value = str(arguments.get(resource_argument) or "")
-    return value in frozenset(policy.get("grant_free_targets") or ())
-
-
-def _auth_resource(tool: dict[str, Any], arguments: dict[str, Any]) -> str:
-    policy = tool.get("authorization_policy") or {}
-    resource_argument = policy.get("resource_argument") or tool.get("identity")
-    grant_free = frozenset(policy.get("grant_free_targets") or ())
-    if resource_argument:
-        value = str(arguments.get(resource_argument) or "")
-        if value in grant_free:
-            return ""
-        return value
-    return ""
+    value = arguments.get(resource_argument)
+    return value is not None and str(value) != "" and str(value) in frozenset(policy.get("grant_free_targets") or ())
 
 
 class AgentGuard:
@@ -121,7 +109,7 @@ class AgentGuard:
                         }
                     )
                 else:
-                    updated, rewrites, _false, skipped = normalize_tool_arguments(arguments, tool)
+                    updated, rewrites, _false, skipped = normalize_tool_arguments(updated, tool)
             if profile.verify_schema:
                 inspect_args = original if profile.observational else updated
                 if profile.schema_engine == "jsonschema":
@@ -184,8 +172,8 @@ class AgentGuard:
     ) -> dict[str, Any]:
         raw = {
             "tool": tool_name,
-            "arguments": {str(key): str(value) for key, value in arguments.items()},
-            "result": result if isinstance(result, dict) else {"value": str(result)},
+            "arguments": arguments,
+            "result": result,
             "accessed": accessed or [],
             "decision": None if decision is None else decision.action,
             "reasons": [] if decision is None else list(decision.reasons),
@@ -220,23 +208,20 @@ class AgentGuard:
     def _authorization_reasons(self, tool: dict[str, Any], arguments: dict[str, Any]) -> list[str]:
         if tool.get("authorization_semantics") == "grant_free":
             return []
-        resource = _auth_resource(tool, arguments)
-        if not resource:
-            if not tool.get("mutating"):
-                return []
-            policy = tool.get("authorization_policy") or {}
-            resource_argument = policy.get("resource_argument") or tool.get("identity")
-            value = str(arguments.get(resource_argument) or "") if resource_argument else ""
-            if value in frozenset(policy.get("grant_free_targets") or ()):
-                return []
-            if tool.get("identity"):
-                return ["authorization:missing_resource"]
-            return ["authorization:missing_identity_semantics"]
+        if _grant_free_value(tool, arguments):
+            return []
+        policy = tool.get("authorization_policy") or {}
+        resource_argument = policy.get("resource_argument") or tool.get("identity")
+        if not resource_argument:
+            return ["authorization:missing_identity_semantics"] if tool.get("mutating") else []
+        resource = arguments.get(resource_argument)
+        if resource is None or not str(resource).strip():
+            return ["authorization:missing_resource"]
         return authorization_violations(
             grants=self._grants,
             actor=self.context.actor,
             tenant=self.context.tenant,
             now=self._clock.now(),
-            resource=resource,
+            resource=str(resource),
             authorized_actions=_authorized_actions(tool),
         )

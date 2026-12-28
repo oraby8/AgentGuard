@@ -15,63 +15,34 @@ _TYPES: dict[str, tuple[type, ...]] = {
     "object": (dict,),
 }
 
-_UNSUPPORTED_SCHEMA_KEYS = frozenset(
-    {
-        "additionalProperties",
-        "allOf",
-        "anyOf",
-        "const",
-        "contains",
-        "default",
-        "definitions",
-        "$defs",
-        "dependencies",
-        "dependentRequired",
-        "dependentSchemas",
-        "enum",
-        "exclusiveMaximum",
-        "exclusiveMinimum",
-        "format",
-        "if",
-        "maxItems",
-        "maxLength",
-        "maxProperties",
-        "maximum",
-        "minItems",
-        "minLength",
-        "minProperties",
-        "minimum",
-        "multipleOf",
-        "not",
-        "oneOf",
-        "pattern",
-        "patternProperties",
-        "propertyNames",
-        "then",
-        "uniqueItems",
-    }
-)
+_ANNOTATIONS = {"title", "description"}
 
 
 def schema_definition_problems(schema: dict[str, Any], *, mode: SchemaMode) -> str | None:
-    """Return first unsupported construct in strict mode."""
+    """Reject shapes the single-level object validator cannot enforce."""
     if mode != "strict":
         return None
     for key in schema:
-        if key in _UNSUPPORTED_SCHEMA_KEYS:
+        if key not in {"type", "properties", "required"} | _ANNOTATIONS:
             return f"unsupported_constraint:{key}"
-    props = schema.get("properties")
-    if isinstance(props, dict):
-        for name, sub in props.items():
-            if isinstance(sub, dict):
-                problem = schema_definition_problems(sub, mode=mode)
-                if problem:
-                    return f"{name}.{problem}"
-    items = schema.get("items")
-    if isinstance(items, dict):
-        problem = schema_definition_problems(items, mode=mode)
-        if problem:
-            return f"items.{problem}"
+    if schema.get("type", "object") != "object":
+        return "unsupported_constraint:type"
+    required = schema.get("required", [])
+    if not isinstance(required, list) or not all(isinstance(key, str) for key in required):
+        return "unsupported_constraint:required"
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict):
+        return "unsupported_constraint:properties"
+    for name, definition in properties.items():
+        if not isinstance(definition, dict):
+            return f"{name}.unsupported_constraint:property_schema"
+        for key in definition:
+            if key != "type" and key not in _ANNOTATIONS:
+                return f"{name}.unsupported_constraint:{key}"
+        if "type" in definition:
+            kind = definition["type"]
+            if not isinstance(kind, str) or kind not in _TYPES:
+                return f"{name}.unsupported_constraint:type"
     return None
 
 
@@ -108,5 +79,6 @@ def validate_with_jsonschema(tool: dict[str, Any], args: dict[str, Any]) -> str 
     try:
         jsonschema.validate(instance=args, schema=tool.get("parameters") or {})
     except jsonschema.ValidationError as error:
-        return f"jsonschema:{error.message}"
+        path = "/".join(str(part).replace("~", "~0").replace("/", "~1") for part in error.absolute_schema_path)
+        return f"jsonschema:validation_failed#/{path}"
     return None

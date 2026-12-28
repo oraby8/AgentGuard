@@ -21,13 +21,13 @@ Violations return `schema:missing_argument:*`, `schema:unexpected_argument:*`, o
 
 ## Strict mode (`schema_mode=strict`)
 
-Before argument checking, the parameter schema is scanned for unsupported keywords (for example `enum`, `pattern`, `format`, `minimum`, `maxLength`, compositors). The first hit returns `schema:unsupported_constraint:<key>`.
+Strict mode accepts root object schemas with `properties` and `required`, and checks one supported type per property. Root and property schemas may include `title` and `description`. Other constraints, including references and array item schemas, produce an unsupported-constraint reason.
 
 Use strict mode when you want unsupported constraints rejected instead of silently ignored.
 
 ## Standards-compliant validation
 
-Set `schema_engine="jsonschema"` and `schema_mode="strict"`, then install the extra. Validation errors surface as `schema:jsonschema:<message>`.
+Set `schema_engine="jsonschema"` and `schema_mode="strict"`, then install the extra. Validation errors surface as `schema:jsonschema:validation_failed#/<schema-path>`.
 
 ## Example
 

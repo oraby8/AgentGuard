@@ -29,6 +29,17 @@ def export_metadata(*, scope: str, span_detector: SpanDetector, detector_spans: 
     }
 
 
+def _mask_sensitive_fields(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            str(key): MASK if _is_sensitive_key(str(key)) else _mask_sensitive_fields(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_mask_sensitive_fields(item) for item in value]
+    return value
+
+
 def export_receipt(
     raw: dict[str, Any],
     *,
@@ -36,8 +47,10 @@ def export_receipt(
     spans_by_text: dict[str, list[dict[str, Any]]] | None = None,
     span_detector: SpanDetector | None = None,
 ) -> dict[str, Any]:
-    arguments = raw.get("arguments") or {}
-    result = raw.get("result") if isinstance(raw.get("result"), dict) else {}
+    arguments = _mask_sensitive_fields(raw.get("arguments") or {})
+    result = _mask_sensitive_fields(raw.get("result", {}))
+    if not isinstance(result, dict):
+        result = {"value": str(result)}
     trace = [
         {
             "seq": 0,
@@ -51,7 +64,10 @@ def export_receipt(
             "name": "execution",
             "tool": raw.get("tool"),
             "ok": True,
-            "accessed": list(raw.get("accessed") or []),
+            "accessed": [
+                {key: access[key] for key in ("resource", "mode") if isinstance(access.get(key), (str, int, float))}
+                for access in raw.get("accessed") or []
+            ],
             "grants": [],
         },
         {
@@ -71,7 +87,10 @@ def export_receipt(
     return {
         "tool": raw.get("tool"),
         "decision": raw.get("decision"),
-        "reasons": list(raw.get("reasons") or []),
+        "reasons": [
+            "schema:unexpected_argument" if reason.startswith("schema:unexpected_argument:") else reason
+            for reason in raw.get("reasons") or []
+        ],
         "arguments": exported[0].get("arguments") or {},
         "accessed": exported[1].get("accessed") or [],
         "result": exported[2].get("fields") or {},

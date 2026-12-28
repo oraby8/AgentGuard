@@ -221,3 +221,78 @@ def test_naive_clock_without_timezone_rejected() -> None:
 
 def test_schema_strict_finds_nested_unsupported() -> None:
     assert schema_definition_problems({"properties": {"x": {"enum": ["a"]}}}, mode="strict")
+
+
+@pytest.mark.parametrize("use_policy_resource", [False, True])
+def test_read_requires_declared_resource(use_policy_resource: bool) -> None:
+    tool = ToolDefinition(
+        name="lookup",
+        identity=None if use_policy_resource else "id",
+        authorization_policy=ToolAuthorizationPolicy(resource_argument="id") if use_policy_resource else None,
+        parameters={"type": "object", "properties": {"id": {"type": "string"}}},
+    )
+    guard = AgentGuard(_ctx(tools=(tool,), grants=()), ENFORCE)
+    decision = guard.review_call("lookup", {})
+    assert not decision.execute
+    assert "authorization:missing_resource" in decision.reasons
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_receipt_masks_credentials_and_limits_access_fields(pseudonym: PseudonymContext, direct: bool) -> None:
+    arguments = {"password": "privateword", "details": [{"api_key": "privateword"}]}
+    result = {"session_token": "privateword", "status": "ok"}
+    accessed = [{"mode": "read", "resource": "654321", "note": "privateword"}]
+    if direct:
+        receipt = export_receipt(
+            {"tool": "lookup", "arguments": arguments, "result": result, "accessed": accessed},
+            pseudonym=pseudonym,
+        )
+    else:
+        guard = AgentGuard(_ctx(), ENFORCE, pseudonym=pseudonym)
+        receipt = guard.receipt(tool_name="lookup", arguments=arguments, result=result, accessed=accessed)
+    assert "privateword" not in str(receipt)
+    assert receipt["arguments"]["password"] == "[REDACTED]"
+    assert receipt["result"] == {"session_token": "[REDACTED]", "status": "ok"}
+    assert receipt["accessed"] == [{"mode": "read", "resource": pseudonym.token("654321")}]
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        {"$ref": "#/$defs/example"},
+        {"type": "array", "items": {"type": "string"}},
+        {"type": "object", "required": ["field"]},
+        {"type": ["string", "null"]},
+    ],
+)
+def test_strict_schema_blocks_unenforced_shapes(definition: dict) -> None:
+    tool = ToolDefinition("lookup", {"type": "object", "properties": {"value": definition}})
+    settings = GuardSettings(schema_mode="strict", observational=False, block_on_violation=True)
+    decision = AgentGuard(_ctx(tools=(tool,)), settings).review_call("lookup", {})
+    assert not decision.execute
+    assert any("unsupported_constraint" in reason for reason in decision.reasons)
+
+
+def test_jsonschema_reason_excludes_rejected_value(pseudonym: PseudonymContext) -> None:
+    pytest.importorskip("jsonschema")
+    tool = ToolDefinition("lookup", {"properties": {"password": {"type": "integer"}}})
+    settings = GuardSettings(
+        schema_mode="strict", schema_engine="jsonschema", observational=False, block_on_violation=True
+    )
+    guard = AgentGuard(_ctx(tools=(tool,)), settings, pseudonym=pseudonym)
+    args = {"password": "privateword"}
+    decision = guard.review_call("lookup", args)
+    assert not decision.execute
+    assert decision.reasons == ["schema:jsonschema:validation_failed#/properties/password/type"]
+    receipt = guard.receipt(tool_name="lookup", arguments=args, result={}, decision=decision)
+    assert "privateword" not in str(receipt)
+
+
+def test_enforce_snapshots_nested_arguments() -> None:
+    tool = ToolDefinition("lookup", {"properties": {"details": {"type": "array"}}})
+    guard = AgentGuard(_ctx(tools=(tool,)), ENFORCE)
+    args = {"details": [{"value": "before"}]}
+    decision = guard.review_call("lookup", args)
+    assert decision.execute
+    args["details"][0]["value"] = "after"
+    assert decision.arguments["details"] == [{"value": "before"}]

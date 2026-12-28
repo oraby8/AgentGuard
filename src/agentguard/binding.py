@@ -18,10 +18,10 @@ def binding_violations(
     user_texts: list[str],
 ) -> list[str]:
     identity = tool.get("identity")
-    if not identity or identity in BLOCKED_FIELDS or identity not in arguments:
+    if not identity or identity in BLOCKED_FIELDS:
         return []
-    proposed = str(arguments.get(identity) or "")
-    if not proposed:
+    proposed = arguments.get(identity)
+    if proposed is None or not str(proposed).strip():
         return ["binding:missing_identity"]
     joined = " \n".join(user_texts)
     if ambiguous_identities(joined):
@@ -33,6 +33,6 @@ def binding_violations(
         if policy == "strict":
             return ["binding:missing_request_context"]
         return []
-    if identity_key(proposed) not in mentioned:
+    if identity_key(str(proposed)) not in mentioned:
         return ["binding:identity_not_in_request"]
     return []
