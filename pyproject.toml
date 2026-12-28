@@ -1,6 +1,6 @@
 [project]
 name = "agentguard"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 description = "Deterministic middleware for tool-call review: canonicalization, binding, authorization, and privacy-treated telemetry"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,6 +19,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.8"]
+jsonschema = ["jsonschema>=4.26.0"]
 
 [build-system]
 requires = ["hatchling"]
@@ -26,6 +27,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agentguard"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/agentguard/py.typed" = "agentguard/py.typed"
 
 [tool.hatch.build.targets.sdist]
 only-include = ["src/agentguard", "README.md", "LICENSE", "ATTRIBUTION.md", "CHANGELOG.md"]

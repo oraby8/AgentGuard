@@ -2,23 +2,37 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from agentguard.protocols import NullSpanDetector, SpanDetector
-from agentguard.pseudonymize import (
-    MASK,
-    TREATMENT,  # noqa: F401 - re-export for docs
-    collect_texts,
-    transform_trace,
-)
+from agentguard.pseudonym import PseudonymContext
+from agentguard.pseudonymize import MASK, collect_texts, numeric_identifier_string, transform_trace
 
 TREATMENT_NAME = "canonicalization_aware_pseudonymization"
+_SENSITIVE_KEY = re.compile(
+    r"(password|passwd|secret|token|api[_-]?key|authorization|credential|cookie|session|otp|pin|private[_-]?key)",
+    re.IGNORECASE,
+)
+
+
+def export_metadata(*, scope: str, span_detector: SpanDetector, detector_spans: int) -> dict[str, Any]:
+    detector_active = not isinstance(span_detector, NullSpanDetector)
+    coverage = "rule_based_and_detector" if detector_active and detector_spans else "rule_based_only"
+    return {
+        "scope": scope,
+        "treatment": TREATMENT_NAME,
+        "coverage": coverage,
+        "detector_span_count": detector_spans,
+        "raw_retained_locally": True,
+        "safe_for_external_sharing": False,
+    }
 
 
 def export_receipt(
     raw: dict[str, Any],
     *,
-    scope: str,
+    pseudonym: PseudonymContext,
     spans_by_text: dict[str, list[dict[str, Any]]] | None = None,
     span_detector: SpanDetector | None = None,
 ) -> dict[str, Any]:
@@ -51,7 +65,9 @@ def export_receipt(
     detector = span_detector or NullSpanDetector()
     if spans_by_text is None:
         spans_by_text = detector.spans_for_texts(collect_texts(trace))
-    exported = transform_trace(trace, scope=scope, spans_by_text=spans_by_text)
+    span_count = sum(len(items) for items in spans_by_text.values())
+    exported = transform_trace(trace, pseudonym=pseudonym, spans_by_text=spans_by_text)
+    meta = export_metadata(scope=pseudonym.scope, span_detector=detector, detector_spans=span_count)
     return {
         "tool": raw.get("tool"),
         "decision": raw.get("decision"),
@@ -59,23 +75,24 @@ def export_receipt(
         "arguments": exported[0].get("arguments") or {},
         "accessed": exported[1].get("accessed") or [],
         "result": exported[2].get("fields") or {},
-        "scope": scope,
-        "treatment": TREATMENT_NAME,
-        "raw_retained_locally": True,
+        "export": meta,
     }
 
 
 def redact_payload(
     payload: dict[str, Any],
     *,
-    scope: str,
+    pseudonym: PseudonymContext,
     spans_by_text: dict[str, list[dict[str, Any]]] | None = None,
     span_detector: SpanDetector | None = None,
 ) -> dict[str, Any]:
     detector = span_detector or NullSpanDetector()
     if spans_by_text is None:
         spans_by_text = detector.spans_for_texts(_collect_strings(payload))
-    return _redact_value(payload, scope=scope, spans_by_text=spans_by_text)
+    span_count = sum(len(items) for items in spans_by_text.values())
+    body = _redact_value(payload, pseudonym=pseudonym, spans_by_text=spans_by_text)
+    meta = export_metadata(scope=pseudonym.scope, span_detector=detector, detector_spans=span_count)
+    return {"data": body, "export": meta}
 
 
 def _collect_strings(value: Any) -> list[str]:
@@ -91,18 +108,30 @@ def _collect_strings(value: Any) -> list[str]:
     return found
 
 
-def _redact_value(value: Any, *, scope: str, spans_by_text: dict[str, list[dict[str, Any]]]) -> Any:
+def _is_sensitive_key(key: str) -> bool:
+    return bool(_SENSITIVE_KEY.search(key))
+
+
+def _redact_value(value: Any, *, pseudonym: PseudonymContext, spans_by_text: dict[str, list[dict[str, Any]]]) -> Any:
     if isinstance(value, str):
         return transform_trace(
             [{"seq": 0, "name": "request", "text": value, "mentions": []}],
-            scope=scope,
+            pseudonym=pseudonym,
             spans_by_text=spans_by_text,
         )[0]["text"]
+    if isinstance(value, (int, float)):
+        as_id = numeric_identifier_string(value)
+        if as_id is not None:
+            return pseudonym.token(as_id)
+        return value
     if isinstance(value, dict):
-        redacted = {key: _redact_value(item, scope=scope, spans_by_text=spans_by_text) for key, item in value.items()}
-        redacted["mask"] = MASK
-        redacted["scope"] = scope
+        redacted: dict[str, Any] = {}
+        for key, item in value.items():
+            if _is_sensitive_key(key):
+                redacted[key] = MASK
+            else:
+                redacted[key] = _redact_value(item, pseudonym=pseudonym, spans_by_text=spans_by_text)
         return redacted
     if isinstance(value, list):
-        return [_redact_value(item, scope=scope, spans_by_text=spans_by_text) for item in value]
+        return [_redact_value(item, pseudonym=pseudonym, spans_by_text=spans_by_text) for item in value]
     return value

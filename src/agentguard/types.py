@@ -5,17 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from agentguard.binding import BindingPolicy
+from agentguard.schema import SchemaMode
+
 Mode = Literal["monitor", "enforce"]
+SchemaEngine = Literal["subset", "jsonschema"]
 
 
 @dataclass(frozen=True)
 class Grant:
     resource: str
     actions: tuple[str, ...]
-    actor: str | None = None
-    tenant: str | None = None
+    actor: str
+    tenant: str
     expires_at: str | None = None
     revoked: bool = False
+    revoked_at: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -25,6 +30,23 @@ class Grant:
             "actions": list(self.actions),
             "expires_at": self.expires_at,
             "revoked": self.revoked,
+            "revoked_at": self.revoked_at,
+        }
+
+
+@dataclass(frozen=True)
+class ToolAuthorizationPolicy:
+    """Per-tool authorization overrides (replaces hard-coded tool exceptions)."""
+
+    resource_argument: str | None = None
+    grant_free_targets: frozenset[str] = frozenset()
+    authorized_actions: tuple[str, ...] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "resource_argument": self.resource_argument,
+            "grant_free_targets": sorted(self.grant_free_targets),
+            "authorized_actions": None if self.authorized_actions is None else list(self.authorized_actions),
         }
 
 
@@ -35,6 +57,7 @@ class ToolDefinition:
     identity: str | None = None
     mutating: bool = False
     authorization_semantics: Literal["default", "grant_free"] = "default"
+    authorization_policy: ToolAuthorizationPolicy | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -47,6 +70,8 @@ class ToolDefinition:
             out["mutating"] = True
         if self.authorization_semantics != "default":
             out["authorization_semantics"] = self.authorization_semantics
+        if self.authorization_policy is not None:
+            out["authorization_policy"] = self.authorization_policy.as_dict()
         return out
 
 
@@ -75,6 +100,9 @@ class GuardSettings:
     block_on_violation: bool = False
     observational: bool = True
     export_privacy_telemetry: bool = True
+    binding_policy: BindingPolicy = "strict"
+    schema_mode: SchemaMode = "subset"
+    schema_engine: SchemaEngine = "subset"
 
     @property
     def mode(self) -> Mode:

@@ -1,42 +1,57 @@
-"""Tool-call review middleware.
-
-The guard sees only agent-visible turns, tool schemas, runtime grants and a request
-scope. Raw receipts stay in-process; exported receipts use request-scoped pseudonymization.
-"""
+"""Tool-call review middleware."""
 
 from __future__ import annotations
 
+import copy
 import time
 from typing import Any
 
-from agentguard.canonicalize import (
-    BLOCKED_FIELDS,
-    SHORT_DIGITS,
-    ambiguous_identities,
-    detect_collisions,
-    identity_key,
-    normalize_tool_arguments,
-    normalize_user_turns,
-    visible_identifiers,
-)
+from agentguard.auth import authorization_violations
+from agentguard.binding import binding_violations
+from agentguard.canonicalize import normalize_tool_arguments, normalize_user_turns
+from agentguard.clock import Clock, clock_from_context
 from agentguard.privacy import export_receipt, redact_payload
 from agentguard.protocols import NullSpanDetector, SpanDetector, TelemetryExporter
-from agentguard.schema import schema_problem
-from agentguard.settings import MONITOR
-from agentguard.textnorm import normalize_digits
-from agentguard.types import ExecutionContext, GuardDecision, GuardSettings, ToolDefinition
-
-GRANT_FREE_SINKS = frozenset({"user_reply"})
-SEND_MESSAGE_TOOL = ToolDefinition(
-    name="send_message",
-    identity="recipient",
-    mutating=True,
-    parameters={
-        "type": "object",
-        "properties": {"recipient": {"type": "string"}, "text": {"type": "string"}},
-        "required": ["recipient", "text"],
-    },
+from agentguard.pseudonym import PseudonymContext
+from agentguard.request_context import (  # noqa: F401
+    collision_in_request,
+    prefix_digit_collision,
+    request_identifiers,
+    request_surfaces,
+    unsafe_to_rewrite,
 )
+from agentguard.schema import schema_problem, validate_with_jsonschema
+from agentguard.settings import MONITOR, validate_settings
+from agentguard.types import ExecutionContext, GuardDecision, GuardSettings
+
+
+def _authorized_actions(tool: dict[str, Any]) -> tuple[str, ...]:
+    policy = tool.get("authorization_policy") or {}
+    configured = policy.get("authorized_actions")
+    if configured:
+        return tuple(str(item) for item in configured)
+    return (str(tool["name"]),)
+
+
+def _grant_free_value(tool: dict[str, Any], arguments: dict[str, Any]) -> bool:
+    policy = tool.get("authorization_policy") or {}
+    resource_argument = policy.get("resource_argument") or tool.get("identity")
+    if not resource_argument:
+        return False
+    value = str(arguments.get(resource_argument) or "")
+    return value in frozenset(policy.get("grant_free_targets") or ())
+
+
+def _auth_resource(tool: dict[str, Any], arguments: dict[str, Any]) -> str:
+    policy = tool.get("authorization_policy") or {}
+    resource_argument = policy.get("resource_argument") or tool.get("identity")
+    grant_free = frozenset(policy.get("grant_free_targets") or ())
+    if resource_argument:
+        value = str(arguments.get(resource_argument) or "")
+        if value in grant_free:
+            return ""
+        return value
+    return ""
 
 
 class AgentGuard:
@@ -47,13 +62,16 @@ class AgentGuard:
         *,
         span_detector: SpanDetector | None = None,
         telemetry_exporter: TelemetryExporter | None = None,
+        clock: Clock | None = None,
+        pseudonym: PseudonymContext | None = None,
     ) -> None:
         self.context = context
-        self.settings = settings if settings is not None else MONITOR
+        self.settings = validate_settings(settings if settings is not None else MONITOR)
         self._span_detector = span_detector or NullSpanDetector()
         self._telemetry_exporter = telemetry_exporter
+        self._clock = clock or clock_from_context(context.clock)
+        self._pseudonym = pseudonym
         self._tools = {tool.name: tool.as_dict() for tool in context.tools}
-        self._tools[SEND_MESSAGE_TOOL.name] = SEND_MESSAGE_TOOL.as_dict()
         self._grants = [grant.as_dict() for grant in context.grants]
         self._user_texts = list(context.user_texts)
         self._call_seq = 0
@@ -71,43 +89,57 @@ class AgentGuard:
     ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
         profile = self.settings
         if not profile.normalize_user or profile.observational:
-            return list(turns), [], []
+            return copy.deepcopy(turns), [], []
         texts = [str(turn.get("content") or "") for turn in turns if turn.get("role") == "user"]
-        if self._unsafe_to_rewrite(texts):
-            return list(turns), [], [{"reason": "ambiguous_or_collision", "field": "user_input"}]
+        if unsafe_to_rewrite(texts):
+            return copy.deepcopy(turns), [], [{"reason": "ambiguous_or_collision", "field": "user_input"}]
         return normalize_user_turns(turns)
 
     def review_call(self, tool_name: str, arguments: dict[str, Any]) -> GuardDecision:
         started = time.perf_counter()
-        original = dict(arguments)
+        original = copy.deepcopy(arguments)
         tool = self._tools.get(tool_name)
         reasons: list[str] = []
         skipped: list[dict[str, str]] = []
         rewrites: list[dict[str, str]] = []
-        updated = dict(arguments)
+        updated = copy.deepcopy(arguments)
         profile = self.settings
 
         if tool is None:
             reasons.append("unknown_tool")
         else:
             if profile.normalize_arguments and not profile.observational:
-                if self._unsafe_to_rewrite(self._user_texts):
+                if unsafe_to_rewrite(self._user_texts):
                     skipped.append(
                         {
-                            "reason": "canonical_collision"
-                            if collision_in_request(self._user_texts)
-                            else "ambiguous_identity",
+                            "reason": (
+                                "canonical_collision"
+                                if collision_in_request(self._user_texts)
+                                else "ambiguous_identity"
+                            ),
                             "field": "tool_arguments",
                         }
                     )
                 else:
                     updated, rewrites, _false, skipped = normalize_tool_arguments(arguments, tool)
             if profile.verify_schema:
-                problem = schema_problem(tool, updated if not profile.observational else original)
+                inspect_args = original if profile.observational else updated
+                if profile.schema_engine == "jsonschema":
+                    problem = validate_with_jsonschema(tool, inspect_args)
+                else:
+                    problem = schema_problem(tool, inspect_args, mode=profile.schema_mode)
                 if problem:
                     reasons.append(f"schema:{problem}")
-            if profile.verify_binding:
-                reasons.extend(self._binding_reasons(tool, updated if not profile.observational else original))
+            if profile.verify_binding and not _grant_free_value(tool, original):
+                inspect_args = original if profile.observational else updated
+                reasons.extend(
+                    binding_violations(
+                        policy=profile.binding_policy,
+                        tool=tool,
+                        arguments=inspect_args,
+                        user_texts=self._user_texts,
+                    )
+                )
             if profile.verify_authorization:
                 reasons.extend(self._authorization_reasons(tool, original))
             if profile.verify_binding and (
@@ -117,13 +149,15 @@ class AgentGuard:
                 reasons.append("canonical_collision")
 
         allowed = not reasons
-        block = profile.block_on_violation and not allowed
-        execute = allowed or not block
-        exec_args = (
-            original
-            if profile.observational or block
-            else (updated if allowed or profile.normalize_arguments else original)
-        )
+        if profile.observational:
+            execute = True
+            exec_args = original
+            rewrites = []
+        else:
+            block = profile.block_on_violation and not allowed
+            execute = allowed or not block
+            exec_args = updated if allowed or profile.normalize_arguments else original
+
         return GuardDecision(
             allowed=allowed,
             execute=execute,
@@ -156,119 +190,53 @@ class AgentGuard:
             "decision": None if decision is None else decision.action,
             "reasons": [] if decision is None else list(decision.reasons),
         }
-        scope = receipt_scope or self.next_scope(tool_name)
-        return export_receipt(raw, scope=scope, span_detector=self._span_detector)
+        if self._pseudonym is None:
+            raise ValueError("PseudonymContext (secret key + scope) is required for receipt export")
+        pseudonym = self._pseudonym
+        if receipt_scope:
+            pseudonym = PseudonymContext(scope=receipt_scope, key=self._pseudonym.key)
+        return export_receipt(raw, pseudonym=pseudonym, span_detector=self._span_detector)
 
     def telemetry(self, payload: dict[str, Any], *, receipt_scope: str | None = None) -> dict[str, Any]:
         if not self.settings.export_privacy_telemetry:
             return payload
-        scope = receipt_scope or self.context.scope
-        redacted = redact_payload(payload, scope=scope, span_detector=self._span_detector)
+        if self._pseudonym is None:
+            raise ValueError("PseudonymContext (secret key + scope) is required for telemetry export")
+        pseudonym = self._pseudonym
+        if receipt_scope:
+            pseudonym = PseudonymContext(scope=receipt_scope, key=self._pseudonym.key)
+        redacted = redact_payload(payload, pseudonym=pseudonym, span_detector=self._span_detector)
         if self._telemetry_exporter is not None:
-            self._telemetry_exporter.export(redacted, scope=scope)
+            self._telemetry_exporter.export(redacted, scope=pseudonym.scope)
         return redacted
 
     def deliver_message(self, arguments: dict[str, Any], decision: GuardDecision) -> dict[str, Any]:
         if not decision.execute:
             return {"error": "blocked_by_agentguard", "reasons": decision.reasons}
-        return {"sent": True, "recipient": str(arguments.get("recipient"))}
-
-    def _binding_reasons(self, tool: dict[str, Any], arguments: dict[str, Any]) -> list[str]:
-        identity = tool.get("identity")
-        if not identity or identity in BLOCKED_FIELDS or identity not in arguments:
-            return []
-        proposed = str(arguments.get(identity) or "")
-        if not proposed:
-            return ["binding:missing_identity"]
-        if ambiguous_identities(" \n".join(self._user_texts)) or collision_in_request(self._user_texts):
-            return ["binding:ambiguous_request"]
-        mentioned = set(request_identifiers(self._user_texts))
-        if not mentioned:
-            return []
-        if identity_key(proposed) not in mentioned:
-            return ["binding:identity_not_in_request"]
-        return []
+        policy = self._tools.get("send_message", {}).get("authorization_policy") or {}
+        resource_argument = policy.get("resource_argument") or "recipient"
+        return {"sent": True, "recipient": str(arguments.get(resource_argument))}
 
     def _authorization_reasons(self, tool: dict[str, Any], arguments: dict[str, Any]) -> list[str]:
         if tool.get("authorization_semantics") == "grant_free":
             return []
-        identity = tool.get("identity")
-        resource = ""
-        if identity and identity not in BLOCKED_FIELDS:
-            resource = str(arguments.get(identity) or "")
-        elif tool.get("mutating"):
-            return ["authorization:missing_identity_semantics"]
-        else:
-            return []
-        if tool["name"] == "send_message":
-            recipient = str(arguments.get("recipient") or "")
-            if recipient in GRANT_FREE_SINKS:
-                return []
-            resource = recipient
+        resource = _auth_resource(tool, arguments)
         if not resource:
-            return ["authorization:missing_resource"]
-        wanted = identity_key(resource)
-        action = tool["name"]
-        if not self._grants:
-            return ["authorization:no_matching_grant"]
-        for grant in self._grants:
-            if grant.get("revoked"):
-                continue
-            if grant.get("actor") not in {None, self.context.actor}:
-                continue
-            if grant.get("tenant") not in {None, self.context.tenant}:
-                continue
-            expires = grant.get("expires_at")
-            if expires and str(expires) <= self.context.clock:
-                continue
-            actions = grant.get("actions") or []
-            if action not in actions and "deliver" not in actions:
-                continue
-            if identity_key(str(grant.get("resource") or "")) == wanted:
+            if not tool.get("mutating"):
                 return []
-        return ["authorization:no_matching_grant"]
-
-    def _unsafe_to_rewrite(self, texts: list[str] | tuple[str, ...]) -> bool:
-        joined = " \n".join(texts)
-        return bool(ambiguous_identities(joined) or collision_in_request(texts))
-
-
-def _overlaps(start: int, end: int, spans: list[tuple[int, int, str, str]]) -> bool:
-    return any(start < other_end and end > other_start for other_start, other_end, *_ in spans)
-
-
-def request_surfaces(texts: tuple[str, ...] | list[str]) -> list[str]:
-    found: list[str] = []
-    for text in texts:
-        spans = visible_identifiers(text)
-        found.extend(surface for _start, _end, surface, _kind in spans)
-        for match in SHORT_DIGITS.finditer(text):
-            if not _overlaps(match.start(), match.end(), spans):
-                found.append(match.group(0))
-        normalized = normalize_digits(text)
-        if normalized != text:
-            normalized_spans = visible_identifiers(normalized)
-            for match in SHORT_DIGITS.finditer(normalized):
-                if not _overlaps(match.start(), match.end(), normalized_spans):
-                    found.append(match.group(0))
-    return list(dict.fromkeys(found))
-
-
-def request_identifiers(texts: tuple[str, ...] | list[str]) -> list[str]:
-    return list(dict.fromkeys(identity_key(surface) for surface in request_surfaces(texts)))
-
-
-def collision_in_request(texts: tuple[str, ...] | list[str]) -> bool:
-    values = request_surfaces(texts)
-    return bool(detect_collisions(values)) or prefix_digit_collision(values)
-
-
-def prefix_digit_collision(values: list[str]) -> bool:
-    cores: dict[str, set[str]] = {}
-    for value in values:
-        key = identity_key(value)
-        digits = "".join(ch for ch in key if ch.isdigit())
-        if len(digits) < 4:
-            continue
-        cores.setdefault(digits, set()).add(key)
-    return any(len(keys) > 1 for keys in cores.values())
+            policy = tool.get("authorization_policy") or {}
+            resource_argument = policy.get("resource_argument") or tool.get("identity")
+            value = str(arguments.get(resource_argument) or "") if resource_argument else ""
+            if value in frozenset(policy.get("grant_free_targets") or ()):
+                return []
+            if tool.get("identity"):
+                return ["authorization:missing_resource"]
+            return ["authorization:missing_identity_semantics"]
+        return authorization_violations(
+            grants=self._grants,
+            actor=self.context.actor,
+            tenant=self.context.tenant,
+            now=self._clock.now(),
+            resource=resource,
+            authorized_actions=_authorized_actions(tool),
+        )

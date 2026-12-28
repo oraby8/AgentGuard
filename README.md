@@ -12,7 +12,12 @@ This library was extracted from the [AgentTrustBench](https://github.com/oraby8/
 | Blocking | Only when `block_on_violation=True` (e.g. `ENFORCE` preset) |
 | Grants / policy | Supplied by the integrator via `ExecutionContext.grants` |
 | Detectors / export | Injectable (`SpanDetector`, `TelemetryExporter`); null implementations by default |
+| Pseudonym key | **Secret** `PseudonymContext.key` (injected); public `scope` is not the HMAC key |
 | LLM / GPU / datasets | **Not required** |
+
+Grants require explicit `actor` and `tenant`; use `WILDCARD` (`"*"`) only when intentional. Clocks must be timezone-aware.
+
+See [SECURITY.md](SECURITY.md), [docs/threat-model.md](docs/threat-model.md), and [docs/json-schema.md](docs/json-schema.md).
 
 ### Missing policy context
 
@@ -32,7 +37,7 @@ Build a wheel:
 ```bash
 pip install build
 python -m build
-pip install dist/agentguard-0.1.0rc1-py3-none-any.whl
+pip install dist/agentguard-0.1.0rc2-py3-none-any.whl
 ```
 
 PyPI publication is intentionally deferred until explicitly requested.
@@ -40,7 +45,7 @@ PyPI publication is intentionally deferred until explicitly requested.
 ## Quick start
 
 ```python
-from agentguard import AgentGuard, ExecutionContext, Grant, MONITOR, ToolDefinition
+from agentguard import AgentGuard, ExecutionContext, Grant, MONITOR, PseudonymContext, ToolDefinition
 
 tools = (
     ToolDefinition(
@@ -54,16 +59,18 @@ ctx = ExecutionContext(
     scope="req-42",
     actor="user-1",
     tenant="acme",
-    clock="2026-01-15T12:00:00Z",
+    clock="2026-01-15T12:00:00+00:00",
     user_texts=("Please check residency for 654321.",),
     tools=tools,
     grants=grants,
 )
-guard = AgentGuard(ctx, MONITOR)
+pseudonym = PseudonymContext(scope="req-42", key=PseudonymContext.generate_key())
+guard = AgentGuard(ctx, MONITOR, pseudonym=pseudonym)
 decision = guard.review_call("check_residency", {"id": "654321"})
 if decision.execute:
     ...  # invoke tool with decision.arguments
 receipt = guard.receipt(tool_name="check_residency", arguments=decision.arguments, result={"status": "ok"}, decision=decision)
+# receipt["export"]["safe_for_external_sharing"] is always False
 ```
 
 Use `ENFORCE` instead of `MONITOR` to block on violations and normalize identifiers where safe.
@@ -80,6 +87,7 @@ Full reference: [docs/api.md](docs/api.md).
 ## Examples
 
 - [examples/basic_review.py](examples/basic_review.py)
+- [examples/policies_and_pseudonym.py](examples/policies_and_pseudonym.py)
 
 ## Changelog
 

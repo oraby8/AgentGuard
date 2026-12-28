@@ -2,94 +2,82 @@
 
 ## Types
 
+### `PseudonymContext`
+
+| Field | Description |
+|-------|-------------|
+| `scope` | Public request label (logs, correlation) |
+| `key` | Secret HMAC key (≥16 bytes); inject via `PseudonymContext.generate_key()` |
+
+Same canonical value within one `(scope, key)` pair yields a stable alias. Different scopes diverge even with the same key.
+
 ### `ExecutionContext`
 
 | Field | Description |
 |-------|-------------|
-| `scope` | Request-scoped string used for pseudonymization and telemetry |
-| `actor` | Principal performing the action |
-| `tenant` | Tenant for grant matching |
-| `clock` | ISO timestamp for grant expiry comparison |
-| `user_texts` | Agent-visible user utterances for binding checks |
-| `tools` | `ToolDefinition` values describing callable tools |
-| `grants` | `Grant` values authorizing actions on resources |
-
-### `ToolDefinition`
-
-- `name`, `parameters` (JSON Schema object fragment)
-- `identity` — argument name bound to the request (optional)
-- `mutating` — whether the tool changes state
-- `authorization_semantics` — `"default"` or `"grant_free"`
+| `scope` | Request id (not used as HMAC key) |
+| `actor` / `tenant` | Principal for grant matching |
+| `clock` | Timezone-aware ISO instant (`Z` or `+00:00`) |
+| `user_texts` | Agent-visible user utterances for binding |
+| `tools` / `grants` | Declared tools and session grants |
 
 ### `Grant`
 
-- `resource`, `actions`, optional `actor`, `tenant`, `expires_at`, `revoked`
+Required `actor` and `tenant`. Use `WILDCARD` (`"*"`) only when any value is intended. Optional `expires_at`, `revoked`, `revoked_at` (timezone-aware).
 
-### `GuardSettings` / presets
+### `ToolAuthorizationPolicy`
 
-| Preset | Summary |
-|--------|---------|
-| `MONITOR` (default) | Verify binding, schema, auth; do not block or rewrite |
-| `ENFORCE` | Verify all; block on violation; normalize when safe |
-| `NORMALIZE_ONLY` | Rewrite only; no verification |
-| `PASS_THROUGH` | No-op toggles |
+- `resource_argument` — argument holding the protected resource (defaults to tool `identity`)
+- `grant_free_targets` — argument values that skip grant lookup
+- `authorized_actions` — grant action names (default: tool name only)
+
+### `GuardSettings`
+
+| Field | Default | Notes |
+|-------|---------|-------|
+| `observational` | `True` in `MONITOR` | Forces execute; no rewrites |
+| `block_on_violation` | `False` in `MONITOR` | Incompatible with observational |
+| `binding_policy` | `strict` | `permissive` skips binding without request identifiers |
+| `schema_mode` | `subset` | `strict` rejects unsupported schema keywords |
+| `schema_engine` | `subset` | `jsonschema` optional extra |
+
+Call `validate_settings()` or construct `AgentGuard` (validates automatically).
 
 ### `GuardDecision`
 
-- `allowed` — no policy violations detected
-- `execute` — integrator should run the tool (false when blocked)
-- `action` — `"allow"`, `"monitor"`, or `"block"`
-- `arguments` — arguments to pass to the tool
-- `reasons` — machine-readable violation codes
+- `allowed`, `execute`, `action`, `reasons`, `arguments` (deep copy of inputs in monitor mode)
 
 ## `AgentGuard`
 
 ```python
 AgentGuard(
-    context: ExecutionContext,
-    settings: GuardSettings | None = None,
+    context,
+    settings=None,
     *,
-    span_detector: SpanDetector | None = None,
-    telemetry_exporter: TelemetryExporter | None = None,
+    span_detector=None,
+    telemetry_exporter=None,
+    clock=None,
+    pseudonym=None,  # required for receipt/telemetry export
 )
 ```
 
-### Methods
+## Export envelope
 
-- **`review_call(tool_name, arguments) -> GuardDecision`**
-- **`prepare_turns(turns) -> (turns, rewrites, skipped)`**
-- **`receipt(...)`** — export-safe receipt dict (`raw_retained_locally=True`)
-- **`telemetry(payload)`** — nested redaction; optional exporter hook
-- **`observe_user(text)`** — append user text for binding
-- **`next_scope(tool_name)`** — per-call receipt scope
+`export_receipt` and `redact_payload` return metadata under `export`:
 
-## Protocols
+- `coverage`: `rule_based_only` or `rule_based_and_detector`
+- `safe_for_external_sharing`: always `false`
+- `raw_retained_locally`: `true` for receipts
 
-### `SpanDetector`
-
-```python
-def spans_for_texts(self, texts: list[str]) -> dict[str, list[dict]]: ...
-```
-
-Each span: `{"start": int, "end": int, "label": str | None}`.
-
-### `TelemetryExporter`
-
-```python
-def export(self, payload: dict, *, scope: str) -> None: ...
-```
+Telemetry shape: `{"data": ..., "export": ...}`.
 
 ## Reason codes (non-exhaustive)
 
 | Code | Meaning |
 |------|---------|
-| `schema:*` | Tool argument schema violation |
-| `binding:*` | Proposed identity not supported by request text |
-| `authorization:no_matching_grant` | No grant matches actor/tenant/action/resource |
-| `authorization:missing_resource` | Identity argument empty |
-| `canonical_collision` | Ambiguous identifiers in the request |
-| `unknown_tool` | Tool not in context |
+| `binding:missing_request_context` | Strict binding; no identifiers in user text |
+| `binding:ambiguous_request` | Conflicting identifier prefixes |
+| `binding:conflicting_identities` | Canonical collision in request |
+| `authorization:no_matching_grant` | No grant matches actor/tenant/action/resource/time |
 
-## Privacy export
-
-Exported receipts replace identifier-like values with request-scoped aliases (`ID_…`). Raw values are never included in exports when using `export_receipt` / `redact_payload`; integrators must keep raw results in-process.
+See [json-schema.md](json-schema.md) and [threat-model.md](threat-model.md).

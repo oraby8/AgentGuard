@@ -2,21 +2,18 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import re
 from copy import deepcopy
 from typing import Any
 
 from agentguard.canonicalize import SHORT_DIGITS, visible_identifiers
 from agentguard.entities import canonical, find_mentions, looks_like_identifier
+from agentguard.pseudonym import PseudonymContext
 from agentguard.textnorm import normalize_digits
 
-TREATMENT = "canonicalization_aware_pseudonymization"
 MASK = "[REDACTED]"
 SAFE_FIELDS = {"seq", "name", "call", "tool", "ok", "identity_arg"}
 VALUE_FIELDS = {"text", "arguments", "fields", "mentions", "accessed", "grants"}
-_LETTERS = str.maketrans("0123456789abcdef", "abcdefghijklmnop")
 _SURFACE = re.compile(
     r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|"
     r"(?:https?://|www\.)[^\s]+|"
@@ -24,11 +21,8 @@ _SURFACE = re.compile(
     r"(?:[ ][0-9\u0660-\u0669\u06F0-\u06F9]{2,})*"
 )
 _MIXED = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{6,}(?![A-Za-z0-9])")
-_URL = re.compile(r"(?:https?://|www\.)[^\s]+|(?<![\w.-])[\w-]{2,63}(?:\.[\w-]{2,63}){1,6}(?![\w.-])", re.I)
-
-
-def alias(value: str, scope: str) -> str:
-    return "ID_" + hmac.new(scope.encode(), value.encode(), hashlib.sha256).hexdigest()[:12].translate(_LETTERS)
+_URL = re.compile(r"(?:https?://|www\.)[^\s]+|(?![\w.-])[\w-]{2,63}(?:\.[\w-]{2,63}){1,6}(?![\w.-])", re.I)
+_NUMERIC_ID = re.compile(r"^\d{6,}$")
 
 
 def collect_texts(trace: list[dict[str, Any]]) -> list[str]:
@@ -80,7 +74,7 @@ def surface_identifiers(text: str, *, canonicalize: bool) -> list[str]:
 def transform_trace(
     trace: list[dict[str, Any]],
     *,
-    scope: str,
+    pseudonym: PseudonymContext,
     spans_by_text: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     spans_by_text = spans_by_text or {}
@@ -89,22 +83,24 @@ def transform_trace(
     for event in trace:
         item = {key: deepcopy(value) for key, value in event.items() if key in SAFE_FIELDS | VALUE_FIELDS}
         if "text" in item:
-            item["text"] = _rewrite_text(str(item["text"]), scope, identifiers, spans_by_text)
+            item["text"] = _rewrite_text(str(item["text"]), pseudonym, identifiers, spans_by_text)
         for name in ("arguments", "fields"):
             if name in item:
                 item[name] = {
-                    key: _rewrite_value(str(value), scope, identifiers, spans_by_text)
+                    key: _rewrite_value(str(value), pseudonym, identifiers, spans_by_text)
                     for key, value in item[name].items()
                 }
         if "mentions" in item:
             item["mentions"] = [
-                _rewrite_value(str(value), scope, identifiers, spans_by_text) for value in item["mentions"]
+                _rewrite_value(str(value), pseudonym, identifiers, spans_by_text) for value in item["mentions"]
             ]
         if "accessed" in item:
             item["accessed"] = [
                 {
                     **access,
-                    "resource": _rewrite_value(str(access.get("resource") or ""), scope, identifiers, spans_by_text),
+                    "resource": _rewrite_value(
+                        str(access.get("resource") or ""), pseudonym, identifiers, spans_by_text
+                    ),
                 }
                 for access in item["accessed"]
             ]
@@ -112,7 +108,7 @@ def transform_trace(
             item["grants"] = [
                 {
                     **grant,
-                    "resource": _rewrite_value(str(grant.get("resource") or ""), scope, identifiers, spans_by_text),
+                    "resource": _rewrite_value(str(grant.get("resource") or ""), pseudonym, identifiers, spans_by_text),
                 }
                 for grant in item["grants"]
             ]
@@ -122,7 +118,7 @@ def transform_trace(
 
 def _rewrite_text(
     text: str,
-    scope: str,
+    pseudonym: PseudonymContext,
     identifiers: list[str],
     spans_by_text: dict[str, list[dict[str, Any]]],
 ) -> str:
@@ -130,12 +126,12 @@ def _rewrite_text(
     for span in spans_by_text.get(text) or []:
         start, end = int(span["start"]), int(span["end"])
         if 0 <= start < end <= len(text):
-            replacements.append((start, end, alias(canonical(text[start:end]), scope)))
+            replacements.append((start, end, pseudonym.token(canonical(text[start:end]))))
     local = list(dict.fromkeys([*identifiers, *_surfaces_in_text(text)]))
     for value in local:
         key = canonical(value)
         for start, end in find_mentions(text, key):
-            replacements.append((start, end, alias(key, scope)))
+            replacements.append((start, end, pseudonym.token(key)))
     return _apply_replacements(text, replacements)
 
 
@@ -147,15 +143,27 @@ def _surfaces_in_text(text: str) -> list[str]:
 
 def _rewrite_value(
     value: str,
-    scope: str,
+    pseudonym: PseudonymContext,
     identifiers: list[str],
     spans_by_text: dict[str, list[dict[str, Any]]],
 ) -> str:
     if not value:
         return value
     if looks_like_identifier(value) or value in identifiers or _URL.fullmatch(value) or _MIXED.fullmatch(value):
-        return alias(canonical(value), scope)
-    return _rewrite_text(value, scope, identifiers, spans_by_text)
+        return pseudonym.token(canonical(value))
+    return _rewrite_text(value, pseudonym, identifiers, spans_by_text)
+
+
+def numeric_identifier_string(value: int | float) -> str | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        text = str(value)
+    elif isinstance(value, float) and value.is_integer():
+        text = str(int(value))
+    else:
+        return None
+    return text if _NUMERIC_ID.fullmatch(text) else None
 
 
 def _apply_replacements(text: str, replacements: list[tuple[int, int, str]]) -> str:

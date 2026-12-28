@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.0rc2 — 2026-12-28
+
+Security and API hardening release.
+
+- Separate pseudonym HMAC keys from public scopes (`PseudonymContext`)
+- Timezone-aware grant expiry/revocation; explicit grant actor/tenant/WILDCARD matching
+- Remove implicit `deliver` action alias; per-tool `ToolAuthorizationPolicy`
+- Strict/permissive binding policies with explicit missing/ambiguous/conflict reasons
+- JSON Schema subset documented; `schema_mode=strict` rejects unsupported constraints; optional `jsonschema` extra
+- `validate_settings` enforces monitor invariants (no block, no rewrite)
+- Telemetry/receipt export envelope with `export.safe_for_external_sharing: false`
+- Sensitive key names and numeric identifier redaction; nested structure handling
+- `py.typed`, `SECURITY.md`, threat model, regression tests, install tests
+
 ## 0.1.0rc1 — 2026-12-28
 
 Initial standalone release candidate extracted from AgentTrustBench `5e0975b`.

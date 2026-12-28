@@ -1,8 +1,13 @@
-"""Preset guard settings. Default is observational monitor."""
+"""Preset guard settings and compatibility validation."""
 
 from __future__ import annotations
 
 from agentguard.types import GuardSettings
+
+
+class IncompatibleGuardSettings(ValueError):
+    """Raised when monitor/enforce toggles contradict each other."""
+
 
 MONITOR = GuardSettings(
     normalize_user=False,
@@ -47,3 +52,17 @@ PASS_THROUGH = GuardSettings(
     observational=False,
     export_privacy_telemetry=False,
 )
+
+
+def validate_settings(settings: GuardSettings) -> GuardSettings:
+    """Reject incompatible combinations; monitor mode never rewrites or blocks."""
+    if settings.observational:
+        if settings.block_on_violation:
+            raise IncompatibleGuardSettings("observational mode cannot set block_on_violation")
+        if settings.normalize_user or settings.normalize_arguments:
+            raise IncompatibleGuardSettings("observational mode cannot enable normalization")
+    if settings.block_on_violation and settings.observational:
+        raise IncompatibleGuardSettings("cannot block while observational")
+    if settings.schema_engine == "jsonschema" and settings.schema_mode != "strict":
+        raise IncompatibleGuardSettings("jsonschema engine requires schema_mode=strict")
+    return settings
