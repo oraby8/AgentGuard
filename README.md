@@ -1,5 +1,9 @@
 # AgentGuard
 
+[![CI status on main](https://github.com/oraby8/AgentGuard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/oraby8/AgentGuard/actions/workflows/ci.yml?query=branch%3Amain)
+[![Latest release](https://img.shields.io/github/v/release/oraby8/AgentGuard?label=version)](https://github.com/oraby8/AgentGuard/releases/latest)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/oraby8/AgentGuard/blob/main/LICENSE)
+
 Deterministic middleware for reviewing LLM tool calls: schema checks, request binding, session authorization, optional canonicalization, and privacy-treated export of receipts and telemetry.
 
 ## Where AgentGuard fits
@@ -96,6 +100,10 @@ Full reference: [docs/api.md](docs/api.md).
 
 - [examples/basic_review.py](examples/basic_review.py)
 - [examples/policies_and_pseudonym.py](examples/policies_and_pseudonym.py)
+
+## Research reference
+
+AgentTrustBench evaluates whether Arabic–English tool-using agents bind calls to the requested entity, respect authorization, and preserve enough evidence to audit the result. Its AgentGuard experiments compare normalization alone with full enforcement. [AgentTrustBench benchmark and preprint](https://github.com/oraby8/AgentTrustBench#preprint-manuscript)
 
 ## Developer feedback
 
