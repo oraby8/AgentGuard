@@ -7,7 +7,7 @@ from pathlib import Path
 
 def test_distribution_metadata() -> None:
     dist = importlib.metadata.distribution("agentguard")
-    assert dist.version == "0.1.0rc2"
+    assert dist.version == "0.1.0"
 
 
 def test_py_typed_marker() -> None:

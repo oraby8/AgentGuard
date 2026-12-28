@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0 — 2026-12-28
+
+Stable release (no feature changes from 0.1.0rc2).
+
+- Redact `PseudonymContext` secret key from `repr` / `str` and dataclass display
+- CI lint fix; wheel-only install verification and example smoke tests
+- Documentation cleanup; PyPI name availability documented (not published)
+
 ## 0.1.0rc2 — 2026-12-28
 
 Security and API hardening release.
@@ -16,7 +24,7 @@ Security and API hardening release.
 
 ## 0.1.0rc1 — 2026-12-28
 
-Initial standalone release candidate extracted from AgentTrustBench `5e0975b`.
+Initial standalone release candidate.
 
 - Typed public API: `ExecutionContext`, `GuardSettings`, `GuardDecision`, `AgentGuard`
 - Schema-aware identifier canonicalization and binding verification

@@ -2,8 +2,6 @@
 
 Deterministic middleware for reviewing LLM tool calls: schema checks, request binding, session authorization, optional canonicalization, and privacy-treated export of receipts and telemetry.
 
-This library was extracted from the [AgentTrustBench](https://github.com/oraby8/AgentTrustBench) research codebase (commit `5e0975b`). It is **research-informed tooling**, not a production security product and not a complete privacy guarantee. See [ATTRIBUTION.md](ATTRIBUTION.md).
-
 ## Design defaults
 
 | Behavior | Default |
@@ -37,7 +35,7 @@ Build a wheel:
 ```bash
 pip install build
 python -m build
-pip install dist/agentguard-0.1.0rc2-py3-none-any.whl
+pip install dist/agentguard-0.1.0-py3-none-any.whl
 ```
 
 PyPI publication is intentionally deferred until explicitly requested.

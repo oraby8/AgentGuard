@@ -31,9 +31,7 @@ def _ctx(**overrides: object) -> ExecutionContext:
     base = {
         "user_texts": ("Check residency 654321.",),
         "tools": (RESIDENCY_TOOL,),
-        "grants": (
-            Grant(actor="U1", tenant="T1", resource="654321", actions=("check_residency",)),
-        ),
+        "grants": (Grant(actor="U1", tenant="T1", resource="654321", actions=("check_residency",)),),
         "actor": "U1",
         "tenant": "T1",
         "clock": "2026-01-15T12:00:00+00:00",

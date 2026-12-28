@@ -1,6 +1,6 @@
 [project]
 name = "agentguard"
-version = "0.1.0rc2"
+version = "0.1.0"
 description = "Deterministic middleware for tool-call review: canonicalization, binding, authorization, and privacy-treated telemetry"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -32,7 +32,7 @@ packages = ["src/agentguard"]
 "src/agentguard/py.typed" = "agentguard/py.typed"
 
 [tool.hatch.build.targets.sdist]
-only-include = ["src/agentguard", "README.md", "LICENSE", "ATTRIBUTION.md", "CHANGELOG.md"]
+only-include = ["src/agentguard", "README.md", "LICENSE", "CHANGELOG.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

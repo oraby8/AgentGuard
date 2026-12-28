@@ -21,10 +21,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           ruff check src tests
+          ruff format --check src tests
           pytest -q
-      - name: Build wheel
+      - name: Build wheel and verify clean install
         run: |
           pip install build
           python -m build
-          pip install dist/agentguard-*-py3-none-any.whl
-          python -c "import agentguard; print(agentguard.__version__)"
+          rm -rf /tmp/ag-wheel-venv
+          python -m venv /tmp/ag-wheel-venv
+          /tmp/ag-wheel-venv/bin/pip install --upgrade pip
+          /tmp/ag-wheel-venv/bin/pip install dist/agentguard-*-py3-none-any.whl
+          /tmp/ag-wheel-venv/bin/python -c "import agentguard; assert agentguard.__version__ == '0.1.0'"
+          /tmp/ag-wheel-venv/bin/python examples/basic_review.py
+          /tmp/ag-wheel-venv/bin/python examples/policies_and_pseudonym.py

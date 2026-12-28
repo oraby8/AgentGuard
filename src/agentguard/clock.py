@@ -19,8 +19,7 @@ def parse_instant(value: str) -> datetime:
 
 
 class Clock(Protocol):
-    def now(self) -> datetime:
-        ...
+    def now(self) -> datetime: ...
 
 
 @dataclass(frozen=True)

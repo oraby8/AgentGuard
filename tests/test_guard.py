@@ -11,6 +11,7 @@ from agentguard.guard import prefix_digit_collision
 from agentguard.protocols import NullSpanDetector
 from agentguard.pseudonym import PseudonymContext
 from agentguard.settings import ENFORCE, MONITOR
+
 TEST_KEY = PseudonymContext.generate_key()
 
 RESIDENCY_TOOL = ToolDefinition(
@@ -264,5 +265,5 @@ def test_integration_synthetic_executor() -> None:
 
 
 def test_public_api_surface() -> None:
-    assert agentguard.__version__ == "0.1.0rc2"
+    assert agentguard.__version__ == "0.1.0"
     assert "AgentGuard" in agentguard.__all__

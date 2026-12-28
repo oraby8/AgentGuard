@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _LETTERS = str.maketrans("0123456789abcdef", "abcdefghijklmnop")
 _MIN_KEY_BYTES = 16
@@ -16,7 +16,7 @@ class PseudonymContext:
     """Request-level pseudonym scope (public) and HMAC key (secret, injectable)."""
 
     scope: str
-    key: bytes
+    key: bytes = field(repr=False)
 
     def __post_init__(self) -> None:
         if not self.scope.strip():
@@ -33,3 +33,9 @@ class PseudonymContext:
     @staticmethod
     def generate_key(num_bytes: int = 32) -> bytes:
         return secrets.token_bytes(num_bytes)
+
+    def __repr__(self) -> str:
+        return f"PseudonymContext(scope={self.scope!r}, key=<redacted>)"
+
+    def __str__(self) -> str:
+        return self.__repr__()
