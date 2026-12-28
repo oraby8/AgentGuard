@@ -2,6 +2,16 @@
 
 Deterministic middleware for reviewing LLM tool calls: schema checks, request binding, session authorization, optional canonicalization, and privacy-treated export of receipts and telemetry.
 
+## Where AgentGuard fits
+
+Put one guard in your tool dispatcher for each request. The agent proposes a call, the guard returns a decision, and your application owns the actual tool invocation.
+
+![Agent runtime and request context feed AgentGuard. Its decision tells the application whether to execute or skip the tool. Either path can produce a privacy-treated receipt.](https://raw.githubusercontent.com/oraby8/AgentGuard/v0.1.0/docs/architecture.png)
+
+A call can have the right argument types and still target the wrong record. **Schema validation** checks the argument shape. **Binding** checks whether the proposed identity appears in the user’s request. **Authorization** checks a supplied grant for the actor, tenant, action, resource, and review time. For example, if a user asks for record `654321` and has permission only for `123456`, the request can pass binding and still fail authorization.
+
+Start with `MONITOR` to see how these checks classify real calls. A violation produces `allowed=False` and `execute=True` in this mode. Switch to `ENFORCE` when your dispatcher is ready to skip blocked calls. Branch on `decision.execute` and pass `decision.arguments` to the tool so reviewed identifier rewrites reach the executor.
+
 ## Design defaults
 
 | Behavior | Default |
@@ -19,7 +29,7 @@ See [SECURITY.md](SECURITY.md), [docs/threat-model.md](docs/threat-model.md), an
 
 ### Missing policy context
 
-When `verify_authorization` is enabled and `grants` is empty, every mutating or identity-bearing tool call receives `authorization:no_matching_grant`. The guard does not invent grants. In monitor mode the call may still execute (`action=monitor`); in enforce mode execution is blocked.
+For a grant-protected call, an empty grant set produces `authorization:no_matching_grant` when the resource is present. Omitting the declared resource produces `authorization:missing_resource`. A tool policy can explicitly allow a grant-free target, such as replying to the current user.
 
 ## Install (local)
 
@@ -38,7 +48,7 @@ python -m build
 pip install dist/agentguard-0.1.0-py3-none-any.whl
 ```
 
-PyPI publication is intentionally deferred until explicitly requested. Name availability notes: [docs/pypi-release.md](docs/pypi-release.md).
+Download the wheel or source distribution from the [v0.1.0 GitHub release](https://github.com/oraby8/AgentGuard/releases/tag/v0.1.0).
 
 ## Quick start
 
@@ -71,7 +81,7 @@ receipt = guard.receipt(tool_name="check_residency", arguments=decision.argument
 # receipt["export"]["safe_for_external_sharing"] is always False
 ```
 
-Use `ENFORCE` instead of `MONITOR` to block on violations and normalize identifiers where safe.
+Create a receipt when you have a decision and an outcome to record. A private key and request scope give repeated identifiers a consistent alias within that scope. Telemetry can also treat nested payloads and forward them to an injected exporter. Review export coverage for your data before sharing receipts or telemetry.
 
 ## API overview
 
@@ -86,6 +96,10 @@ Full reference: [docs/api.md](docs/api.md).
 
 - [examples/basic_review.py](examples/basic_review.py)
 - [examples/policies_and_pseudonym.py](examples/policies_and_pseudonym.py)
+
+## Developer feedback
+
+Tried AgentGuard in a dispatcher? Share the framework, one expected decision, and what happened in the [hands-on feedback thread](https://github.com/oraby8/AgentGuard/issues/1).
 
 ## Changelog
 

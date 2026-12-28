@@ -2,7 +2,11 @@
 
 ## 0.1.0 — 2026-12-28
 
-Stable release (no feature changes from 0.1.0rc2).
+First stable release.
+
+- Require declared resources for protected reads and snapshot nested arguments before normalization
+- Mask credential fields in receipts and limit exported access metadata
+- Reject unsupported strict schemas and report validation failures without rejected values
 
 - Redact `PseudonymContext` secret key from `repr` / `str` and dataclass display
 - CI lint fix; wheel-only install verification and example smoke tests

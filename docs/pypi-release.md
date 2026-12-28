@@ -1,12 +1,5 @@
-# PyPI release checklist (not published)
+# PyPI publication
 
-**Package name:** `agentguard`  
-**Availability check (2026-12-28):** `https://pypi.org/pypi/agentguard/json` returned **404** — the project name was not registered on PyPI at check time.
+The distribution name in `pyproject.toml` is `agentguard`. Check the [PyPI project endpoint](https://pypi.org/pypi/agentguard/json) immediately before the first upload. A 404 means there is no visible project. PyPI confirms registration when it accepts the upload.
 
-Do **not** publish until explicitly approved. When ready:
-
-1. Confirm name availability again (`curl -sS -o /dev/null -w '%{http_code}' https://pypi.org/pypi/agentguard/json`).
-2. Build: `python -m build`
-3. Upload with trusted publishing or API token: `twine upload dist/*` (maintainer only).
-
-This repository intentionally has no publish automation in CI.
+Use the wheel and source distribution attached to the matching GitHub release. For v0.1.0, upload only `agentguard-0.1.0-py3-none-any.whl` and `agentguard-0.1.0.tar.gz`. Verify the published file hashes against the release after upload.
